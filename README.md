@@ -43,6 +43,22 @@ Learn more details [here](https://arxiv.org/abs/2410.10122).
 - [04/16/2024] Release Gradio [demo](https://huggingface.co/spaces/TMElyralab/MuseTalk) on HuggingFace Spaces (thanks to HF team for their community grant)
 - [04/02/2024] Release MuseTalk project and pretrained models.
 
+## Recent Commits
+- 2025-09-26: feat: update download_weights.bat (#372) (0a89dec)
+- 2025-09-26: fix: convert all audio to WAV 16kHz PCM before processing (#379) (8c19579)
+- 2025-07-02: fix: ensure upper bond does not go below zero in landmark extraction (#329) (9deb9be)
+- 2025-07-02: fix: preprocess import bug (#345) (6e39bd0)
+- 2025-07-02: fix: use torch.no_grad() in inference to prevent excessive memory usage (~30GB) with inference (#349) (26ca7c2)
+- 2025-04-22: fix: download_weights.sh (#318) (8ca7d18)
+- 2025-04-12: feat: windows infer & gradio (#312) (67e7ee3)
+- 2025-04-08: Update audio_processor.py (36163fc)
+- 2025-04-05: docs: update readme (7b829ba)
+- 2025-04-04: feat: data preprocessing and training (#294) (1ab53a6)
+- 2025-04-04: fix: floor (#293) (e636166)
+- 2025-04-03: fix: bug in infer script (#290) (23d88dc)
+- 2025-04-02: feat: real-time infer (#286) (39ccf69)
+- 2025-04-02: Update README.md (fbe6a97)
+- 2025-03-31: Merge pull request #282 from zzzweakman/fix/infer (7f25855)
 
 ## Model
 ![Model Structure](https://github.com/user-attachments/assets/02f4a214-1bdd-4326-983c-e70b478accba)
