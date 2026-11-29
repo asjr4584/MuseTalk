@@ -93,6 +93,15 @@ class FaceParsing():
             if mode == "neck":
                 parsing[np.isin(parsing, [1, 11, 12, 13, 14])] = 255
                 parsing[np.where(parsing!=255)] = 0
+            elif mode == "lips":
+                parsing[np.isin(parsing, [11, 12, 13])] = 255
+                parsing[np.where(parsing!=255)] = 0
+            elif mode == "lipsplus":
+                mouth = np.isin(parsing, [11, 12, 13]).astype(np.uint8) * 255
+                kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (17, 31))
+                mouth = cv2.dilate(mouth, kernel, iterations=1)
+                parsing[:] = 0
+                parsing[mouth > 0] = 255
             elif mode == "jaw":
                 face_region = np.isin(parsing, [1])*255
                 face_region = face_region.astype(np.uint8)

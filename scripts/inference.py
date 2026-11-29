@@ -91,7 +91,7 @@ def main(args):
             
             # Set bbox_shift based on version
             if args.version == "v15":
-                bbox_shift = 0  # v15 uses fixed bbox_shift
+                bbox_shift = inference_config[task_id].get("bbox_shift", 0)  # proof-only override; upstream v15 default remains 0
             else:
                 bbox_shift = inference_config[task_id].get("bbox_shift", args.bbox_shift)  # v1 uses config or default
             
@@ -223,7 +223,7 @@ def main(args):
                 if args.version == "v15":
                     combine_frame = get_image(ori_frame, res_frame, [x1, y1, x2, y2], mode=args.parsing_mode, fp=fp)
                 else:
-                    combine_frame = get_image(ori_frame, res_frame, [x1, y1, x2, y2], fp=fp)
+                    combine_frame = get_image(ori_frame, res_frame, [x1, y1, x2, y2], mode=args.parsing_mode, fp=fp)
                 cv2.imwrite(f"{result_img_save_path}/{str(i).zfill(8)}.png", combine_frame)
 
             # Save prediction results
@@ -240,7 +240,8 @@ def main(args):
             shutil.rmtree(result_img_save_path)
             os.remove(temp_vid_path)
             
-            shutil.rmtree(save_dir_full)
+            if get_file_type(video_path) == "video":
+                shutil.rmtree(save_dir_full)
             if not args.saved_coord:
                 os.remove(crop_coord_save_path)
                     
