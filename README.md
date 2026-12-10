@@ -558,3 +558,15 @@ If you need higher resolution, you could apply super resolution models such as [
 1. `other opensource model`: Other open-source models used must comply with their license, such as `whisper`, `ft-mse-vae`, `dwpose`, `S3FD`, etc..
 1. The testdata are collected from internet, which are available for non-commercial research purposes only.
 1. `AIGC`: This project strives to impact the domain of AI-driven video generation positively. Users are granted the freedom to create videos using this tool, but they are expected to comply with local laws and utilize it responsibly. The developers do not assume any responsibility for potential misuse by users.
+
+### Local inference timing and memory
+The offline video CLI normalizes input to a constant frame rate using the
+source's reported average rate and uses the exact same validated rate for
+audio indexing and export. A missing or invalid rate is an error. If exact
+variable-rate timing is important, normalize the source intentionally and
+verify visual/audio timing before relying on the result. Folder or still inputs
+use the supplied FPS in the offline CLI. Current rendering memory grows with
+source frame count (decoded frames and latents) plus narration length
+(generated frames and audio features); use tested short segments on constrained
+hardware and check continuity before joining them. This does not claim that
+long-form streaming inference or model loading has been benchmarked.

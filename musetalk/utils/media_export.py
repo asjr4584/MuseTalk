@@ -4,10 +4,21 @@ import os
 from pathlib import Path
 import subprocess
 
+from musetalk.utils.frame_clock import frame_rate
+
 
 def run_media(argv):
     return subprocess.run([os.fspath(a) if isinstance(a, os.PathLike) else str(a) for a in argv],
                           check=True, capture_output=True, text=True)
+
+
+def probe_frame_rate(source):
+    result = run_media(["ffprobe", "-v", "error", "-select_streams", "v:0",
+                        "-show_entries", "stream=avg_frame_rate", "-of", "json", source])
+    streams = json.loads(result.stdout).get("streams", [])
+    if not streams:
+        raise ValueError(f"No video stream: {source}")
+    return frame_rate(streams[0].get("avg_frame_rate"))
 
 
 def extract_frames(source, directory, *, fps=None):

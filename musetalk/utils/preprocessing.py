@@ -1,26 +1,22 @@
-import sys
-from face_detection import FaceAlignment,LandmarksType
-from os import listdir, path
-import subprocess
-import numpy as np
-import cv2
-import pickle
-import os
-import json
-from mmpose.apis import inference_topdown, init_model
-from mmpose.structures import merge_data_samples
-import torch
-from tqdm import tqdm
+from functools import lru_cache
+from pathlib import Path
 
-# initialize the mmpose model
-device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-config_file = './musetalk/utils/dwpose/rtmpose-l_8xb32-270e_coco-ubody-wholebody-384x288.py'
-checkpoint_file = './models/dwpose/dw-ll_ucoco_384.pth'
-model = init_model(config_file, checkpoint_file, device=device)
 
-# initialize the face detection model
-device = "cuda" if torch.cuda.is_available() else "cpu"
-fa = FaceAlignment(LandmarksType._2D, flip_input=False,device=device)
+@lru_cache(maxsize=1)
+def _detectors():
+    import torch
+    from face_detection import FaceAlignment, LandmarksType
+    from mmpose.apis import inference_topdown, init_model
+    from mmpose.structures import merge_data_samples
+
+    root = Path(__file__).resolve().parents[2]
+    config = Path(__file__).resolve().parent / "dwpose" / "rtmpose-l_8xb32-270e_coco-ubody-wholebody-384x288.py"
+    checkpoint = root / "models" / "dwpose" / "dw-ll_ucoco_384.pth"
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    model = init_model(str(config), str(checkpoint), device=device)
+    face = FaceAlignment(LandmarksType._2D, flip_input=False, device=device)
+    return model, face, inference_topdown, merge_data_samples
+
 
 # maker if the bbox is not sufficient 
 coord_placeholder = (0.0,0.0,0.0,0.0)
@@ -33,6 +29,9 @@ def resize_landmark(landmark, w, h, new_w, new_h):
     return landmark_resized
 
 def read_imgs(img_list):
+    import cv2
+    from tqdm import tqdm
+
     frames = []
     print('reading images...')
     for img_path in tqdm(img_list):
@@ -41,6 +40,10 @@ def read_imgs(img_list):
     return frames
 
 def get_bbox_range(img_list,upperbondrange =0):
+    import numpy as np
+    from tqdm import tqdm
+
+    model, fa, inference_topdown, merge_data_samples = _detectors()
     frames = read_imgs(img_list)
     batch_size_fa = 1
     batches = [frames[i:i + batch_size_fa] for i in range(0, len(frames), batch_size_fa)]
@@ -77,11 +80,17 @@ def get_bbox_range(img_list,upperbondrange =0):
             if upperbondrange != 0:
                 half_face_coord[1] = upperbondrange+half_face_coord[1] #手动调整  + 向下（偏29）  - 向上（偏28）
 
+    if not average_range_minus:
+        return f"Total frames: {len(frames)}; no detected faces"
     text_range=f"Total frame:「{len(frames)}」 Manually adjust range : [ -{int(sum(average_range_minus) / len(average_range_minus))}~{int(sum(average_range_plus) / len(average_range_plus))} ] , the current value: {upperbondrange}"
     return text_range
     
 
 def get_landmark_and_bbox(img_list,upperbondrange =0):
+    import numpy as np
+    from tqdm import tqdm
+
+    model, fa, inference_topdown, merge_data_samples = _detectors()
     frames = read_imgs(img_list)
     batch_size_fa = 1
     batches = [frames[i:i + batch_size_fa] for i in range(0, len(frames), batch_size_fa)]
@@ -132,12 +141,15 @@ def get_landmark_and_bbox(img_list,upperbondrange =0):
                 coords_list += [f_landmark]
     
     print("********************************************bbox_shift parameter adjustment**********************************************************")
+    if not average_range_minus:
+        return coords_list, frames
     print(f"Total frame:「{len(frames)}」 Manually adjust range : [ -{int(sum(average_range_minus) / len(average_range_minus))}~{int(sum(average_range_plus) / len(average_range_plus))} ] , the current value: {upperbondrange}")
     print("*************************************************************************************************************************************")
     return coords_list,frames
     
 
 if __name__ == "__main__":
+    import pickle
     img_list = ["./results/lyria/00000.png","./results/lyria/00001.png","./results/lyria/00002.png","./results/lyria/00003.png"]
     crop_coord_path = "./coord_face.pkl"
     coords_list,full_frames = get_landmark_and_bbox(img_list)
