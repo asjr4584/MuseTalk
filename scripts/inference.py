@@ -6,6 +6,7 @@ import glob
 import shutil
 import hashlib
 from pathlib import Path
+from tempfile import mkdtemp
 import argparse
 import numpy as np
 import subprocess
@@ -16,6 +17,7 @@ import sys
 
 from musetalk.utils.blending import get_image
 from musetalk.utils.coord_cache import cache_key, read_coords, write_coords
+from musetalk.utils.media_export import extract_frames, export_frames
 from musetalk.utils.face_parsing import FaceParsing
 from musetalk.utils.audio_processor import AudioProcessor
 from musetalk.utils.utils import get_file_type, get_video_fps, load_all_model
@@ -84,12 +86,12 @@ def main(args):
     
     # Process each task
     for task_id in inference_config:
+        task_dir = None
         try:
             # Get task configuration
             video_path = inference_config[task_id]["video_path"]
             audio_path = inference_config[task_id]["audio_path"]
-            if "result_name" in inference_config[task_id]:
-                args.output_vid_name = inference_config[task_id]["result_name"]
+            result_name = inference_config[task_id].get("result_name", args.output_vid_name)
             
             # Set bbox_shift based on version
             if args.version == "v15":
@@ -106,23 +108,17 @@ def main(args):
             temp_dir = os.path.join(args.result_dir, f"{args.version}")
             os.makedirs(temp_dir, exist_ok=True)
             
-            # Set result save paths
-            result_img_save_path = os.path.join(temp_dir, output_basename)
-            os.makedirs(result_img_save_path, exist_ok=True)
-            
-            # Set output video paths
-            if args.output_vid_name is None:
-                output_vid_name = os.path.join(temp_dir, output_basename + ".mp4")
-            else:
-                output_vid_name = os.path.join(temp_dir, args.output_vid_name)
-            output_vid_name_concat = os.path.join(temp_dir, output_basename + "_concat.mp4")
-            
-            # Extract frames from source video
+            output_vid_name = Path(temp_dir) / (result_name or output_basename + ".mp4")
+            output_vid_name.parent.mkdir(parents=True, exist_ok=True)
+            task_dir = Path(mkdtemp(prefix=".musetalk-", dir=output_vid_name.parent))
+            result_img_save_path = task_dir / "rendered"
+            result_img_save_path.mkdir()
+
+            # Extract frames into a fresh directory; never reuse a failed job's images.
             if get_file_type(video_path) == "video":
-                save_dir_full = os.path.join(temp_dir, input_basename)
-                os.makedirs(save_dir_full, exist_ok=True)
-                cmd = f"ffmpeg -v fatal -i {video_path} -start_number 0 {save_dir_full}/%08d.png"
-                os.system(cmd)
+                save_dir_full = task_dir / "source"
+                save_dir_full.mkdir()
+                extract_frames(video_path, save_dir_full)
                 input_img_list = sorted(glob.glob(os.path.join(save_dir_full, '*.[jpJP][pnPN]*[gG]')))
                 fps = get_video_fps(video_path)
             elif get_file_type(video_path) == "image":
@@ -203,26 +199,15 @@ def main(args):
                 if not cv2.imwrite(out_png, frame):
                     raise OSError(f"Could not write output frame {slot.output_index}")
 
-            # Save prediction results
-            temp_vid_path = f"{temp_dir}/temp_{input_basename}_{audio_basename}.mp4"
-            cmd_img2video = f"ffmpeg -y -v warning -r {fps} -f image2 -i {result_img_save_path}/%08d.png -vcodec libx264 -vf format=yuv420p -crf 18 {temp_vid_path}"
-            print("Video generation command:", cmd_img2video)
-            os.system(cmd_img2video)   
-            
-            cmd_combine_audio = f"ffmpeg -y -v warning -i {audio_path} -i {temp_vid_path} {output_vid_name}"
-            print("Audio combination command:", cmd_combine_audio) 
-            os.system(cmd_combine_audio)
-            
-            # Clean up temporary files
-            shutil.rmtree(result_img_save_path)
-            os.remove(temp_vid_path)
-            
-            if get_file_type(video_path) == "video":
-                shutil.rmtree(save_dir_full)
-                    
+            # Publish only after the complete staged export has been verified.
+            export_frames(result_img_save_path, len(whisper_chunks), audio_path,
+                          fps, output_vid_name, task_dir)
+            shutil.rmtree(task_dir)
             print(f"Results saved to {output_vid_name}")
-        except Exception as e:
-            print("Error occurred during processing:", e)
+        except Exception as exc:
+            raise RuntimeError(
+                f"MuseTalk task {task_id!r} failed; diagnostics kept in {task_dir}"
+            ) from exc
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
