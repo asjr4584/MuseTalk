@@ -8,20 +8,17 @@ import glob
 import pickle
 import sys
 from tqdm import tqdm
-import copy
 import json
 from transformers import WhisperModel
 
 from musetalk.utils.face_parsing import FaceParsing
-from musetalk.utils.utils import datagen
+from musetalk.utils.frame_timeline import iter_indexed_results, source_box
 from musetalk.utils.preprocessing import get_landmark_and_bbox, read_imgs
 from musetalk.utils.blending import get_image_prepare_material, get_image_blending
 from musetalk.utils.utils import load_all_model
 from musetalk.utils.audio_processor import AudioProcessor
 
 import shutil
-import threading
-import queue
 import time
 import subprocess
 
@@ -65,7 +62,7 @@ class Avatar:
         else:  # v1
             self.base_path = f"./results/avatars/{avatar_id}"
             
-        self.avatar_path = self.base_path
+        self.avatar_path = f"{self.base_path}.timeline-v1"  # Preserve the legacy cache
         self.full_imgs_path = f"{self.avatar_path}/full_imgs"
         self.coords_path = f"{self.avatar_path}/coords.pkl"
         self.latents_out_path = f"{self.avatar_path}/latents.pt"
@@ -81,8 +78,8 @@ class Avatar:
         }
         self.preparation = preparation
         self.batch_size = batch_size
-        self.idx = 0
         self.init()
+        self.validate_timeline_material()
 
     def init(self):
         if self.preparation:
@@ -115,8 +112,7 @@ class Avatar:
                 self.prepare_material()
         else:
             if not os.path.exists(self.avatar_path):
-                print(f"{self.avatar_id} does not exist, you should set preparation to True")
-                sys.exit()
+                raise FileNotFoundError(f"{self.avatar_path} does not exist; prepare its timeline cache")
 
             with open(self.avatar_info_path, "r") as f:
                 avatar_info = json.load(f)
@@ -163,42 +159,39 @@ class Avatar:
 
         print("extracting landmarks...")
         coord_list, frame_list = get_landmark_and_bbox(input_img_list, self.bbox_shift)
-        input_latent_list = []
-        idx = -1
-        # maker if the bbox is not sufficient
-        coord_placeholder = (0.0, 0.0, 0.0, 0.0)
+        if not frame_list or len(frame_list) != len(coord_list):
+            raise ValueError("Source frames and face boxes must be nonempty and aligned")
+        input_latent_list, boxes = [], []
+        margin = args.extra_margin if args.version == "v15" else 0
         for bbox, frame in zip(coord_list, frame_list):
-            idx = idx + 1
-            if bbox == coord_placeholder:
+            box = source_box(frame, bbox, margin)
+            boxes.append(box)
+            if box is None:
+                input_latent_list.append(None)
                 continue
-            x1, y1, x2, y2 = bbox
-            if args.version == "v15":
-                y2 = y2 + args.extra_margin
-                y2 = min(y2, frame.shape[0])
-                coord_list[idx] = [x1, y1, x2, y2]  # 更新coord_list中的bbox
-            crop_frame = frame[y1:y2, x1:x2]
-            resized_crop_frame = cv2.resize(crop_frame, (256, 256), interpolation=cv2.INTER_LANCZOS4)
-            latents = vae.get_latents_for_unet(resized_crop_frame)
-            input_latent_list.append(latents)
+            x1, y1, x2, y2 = box
+            crop = cv2.resize(frame[y1:y2, x1:x2], (256, 256), interpolation=cv2.INTER_LANCZOS4)
+            input_latent_list.append(vae.get_latents_for_unet(crop))
 
         self.frame_list_cycle = frame_list + frame_list[::-1]
-        self.coord_list_cycle = coord_list + coord_list[::-1]
+        self.coord_list_cycle = boxes + boxes[::-1]
         self.input_latent_list_cycle = input_latent_list + input_latent_list[::-1]
         self.mask_coords_list_cycle = []
         self.mask_list_cycle = []
 
         for i, frame in enumerate(tqdm(self.frame_list_cycle)):
-            cv2.imwrite(f"{self.full_imgs_path}/{str(i).zfill(8)}.png", frame)
-
-            x1, y1, x2, y2 = self.coord_list_cycle[i]
-            if args.version == "v15":
-                mode = args.parsing_mode
+            if not cv2.imwrite(f"{self.full_imgs_path}/{i:08d}.png", frame):
+                raise OSError(f"Could not write avatar source frame {i}")
+            box = self.coord_list_cycle[i]
+            if box is None:
+                # Keep a placeholder on disk; never use it in the compositor.
+                mask, crop_box = np.zeros((1, 1), dtype=np.uint8), None
             else:
-                mode = "raw"
-            mask, crop_box = get_image_prepare_material(frame, [x1, y1, x2, y2], fp=fp, mode=mode)
-
-            cv2.imwrite(f"{self.mask_out_path}/{str(i).zfill(8)}.png", mask)
-            self.mask_coords_list_cycle += [crop_box]
+                mode = args.parsing_mode if args.version == "v15" else "raw"
+                mask, crop_box = get_image_prepare_material(frame, box, fp=fp, mode=mode)
+            if not cv2.imwrite(f"{self.mask_out_path}/{i:08d}.png", mask):
+                raise OSError(f"Could not write avatar mask {i}")
+            self.mask_coords_list_cycle.append(crop_box)
             self.mask_list_cycle.append(mask)
 
         with open(self.mask_coords_path, 'wb') as f:
@@ -209,31 +202,29 @@ class Avatar:
 
         torch.save(self.input_latent_list_cycle, os.path.join(self.latents_out_path))
 
-    def process_frames(self, res_frame_queue, video_len, skip_save_images):
-        print(video_len)
-        while True:
-            if self.idx >= video_len - 1:
-                break
-            try:
-                start = time.time()
-                res_frame = res_frame_queue.get(block=True, timeout=1)
-            except queue.Empty:
-                continue
+    def validate_timeline_material(self):
+        total = len(self.frame_list_cycle)
+        streams = (self.coord_list_cycle, self.input_latent_list_cycle,
+                   self.mask_list_cycle, self.mask_coords_list_cycle)
+        if not total or total % 2 or any(len(stream) != total for stream in streams):
+            raise ValueError("Invalid avatar timeline cache; prepare a fresh versioned cache")
+        for i, (box, latent, mask, mask_box) in enumerate(zip(*streams)):
+            if self.frame_list_cycle[i] is None or (box is None) != (latent is None):
+                raise ValueError(f"Invalid avatar frame/latent cache slot {i}")
+            if box is not None and (mask is None or mask_box is None):
+                raise ValueError(f"Invalid avatar mask cache slot {i}")
 
-            bbox = self.coord_list_cycle[self.idx % (len(self.coord_list_cycle))]
-            ori_frame = copy.deepcopy(self.frame_list_cycle[self.idx % (len(self.frame_list_cycle))])
-            x1, y1, x2, y2 = bbox
-            try:
-                res_frame = cv2.resize(res_frame.astype(np.uint8), (x2 - x1, y2 - y1))
-            except:
-                continue
-            mask = self.mask_list_cycle[self.idx % (len(self.mask_list_cycle))]
-            mask_crop_box = self.mask_coords_list_cycle[self.idx % (len(self.mask_coords_list_cycle))]
-            combine_frame = get_image_blending(ori_frame,res_frame,bbox,mask,mask_crop_box)
-
-            if skip_save_images is False:
-                cv2.imwrite(f"{self.avatar_path}/tmp/{str(self.idx).zfill(8)}.png", combine_frame)
-            self.idx = self.idx + 1
+    def composite_output(self, slot, prediction):
+        i = slot.cycle_index
+        frame = self.frame_list_cycle[i].copy()
+        if prediction is None:
+            print(f"Warning: missed face at output {slot.output_index}, source {slot.source_index}; using source frame")
+            return frame
+        box = self.coord_list_cycle[i]
+        x1, y1, x2, y2 = box
+        patch = cv2.resize(prediction.astype(np.uint8), (x2 - x1, y2 - y1))
+        return get_image_blending(frame, patch, box, self.mask_list_cycle[i],
+                                  self.mask_coords_list_cycle[i])
 
     @torch.no_grad()
     def inference(self, audio_path, out_vid_name, fps, skip_save_images):
@@ -256,33 +247,26 @@ class Avatar:
         print(f"processing audio:{audio_path} costs {(time.time() - start_time) * 1000}ms")
         ############################################## inference batch by batch ##############################################
         video_num = len(whisper_chunks)
-        res_frame_queue = queue.Queue()
-        self.idx = 0
-        # Create a sub-thread and start it
-        process_thread = threading.Thread(target=self.process_frames, args=(res_frame_queue, video_num, skip_save_images))
-        process_thread.start()
-
-        gen = datagen(whisper_chunks,
-                     self.input_latent_list_cycle,
-                     self.batch_size)
         start_time = time.time()
-        res_frame_list = []
 
-        for i, (whisper_batch, latent_batch) in enumerate(tqdm(gen, total=int(np.ceil(float(video_num) / self.batch_size)))):
-            audio_feature_batch = pe(whisper_batch.to(device))
-            latent_batch = latent_batch.to(device=device, dtype=unet.model.dtype)
+        def infer_batch(audio, latents):
+            audio_features = pe(torch.stack(audio).to(device))
+            latent_batch = torch.cat(latents).to(device=device, dtype=unet.model.dtype)
+            pred = unet.model(latent_batch, timesteps, encoder_hidden_states=audio_features).sample
+            return vae.decode_latents(pred.to(device=device, dtype=vae.vae.dtype))
 
-            pred_latents = unet.model(latent_batch,
-                                    timesteps,
-                                    encoder_hidden_states=audio_feature_batch).sample
-            pred_latents = pred_latents.to(device=device, dtype=vae.vae.dtype)
-            recon = vae.decode_latents(pred_latents)
-            for res_frame in recon:
-                res_frame_queue.put(res_frame)
-        # Close the queue and sub-thread after all tasks are completed
-        process_thread.join()
+        # Serial per-batch compositing removes the deadlock-prone worker.
+        # Benchmark before promoting this to the realtime default.
+        results = iter_indexed_results(whisper_chunks, self.input_latent_list_cycle,
+                                       self.batch_size, infer_batch)
+        for slot, prediction in tqdm(results, total=video_num):
+            frame = self.composite_output(slot, prediction)
+            if not skip_save_images:
+                path = f"{self.avatar_path}/tmp/{slot.output_index:08d}.png"
+                if not cv2.imwrite(path, frame):
+                    raise OSError(f"Could not write realtime frame {slot.output_index}")
 
-        if args.skip_save_images is True:
+        if skip_save_images:
             print('Total process time of {} frames without saving images = {}s'.format(
                 video_num,
                 time.time() - start_time))
@@ -291,7 +275,7 @@ class Avatar:
                 video_num,
                 time.time() - start_time))
 
-        if out_vid_name is not None and args.skip_save_images is False:
+        if out_vid_name is not None and not skip_save_images:
             # optional
             cmd_img2video = f"ffmpeg -y -v warning -r {fps} -f image2 -i {self.avatar_path}/tmp/%08d.png -vcodec libx264 -vf format=yuv420p -crf 18 {self.avatar_path}/temp.mp4"
             print(cmd_img2video)
