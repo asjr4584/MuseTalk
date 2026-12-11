@@ -4,7 +4,8 @@ import math
 import torch
 import glob
 import shutil
-import pickle
+import hashlib
+from pathlib import Path
 import argparse
 import numpy as np
 import subprocess
@@ -14,6 +15,7 @@ from transformers import WhisperModel
 import sys
 
 from musetalk.utils.blending import get_image
+from musetalk.utils.coord_cache import cache_key, read_coords, write_coords
 from musetalk.utils.face_parsing import FaceParsing
 from musetalk.utils.audio_processor import AudioProcessor
 from musetalk.utils.utils import get_file_type, get_video_fps, load_all_model
@@ -106,7 +108,6 @@ def main(args):
             
             # Set result save paths
             result_img_save_path = os.path.join(temp_dir, output_basename)
-            crop_coord_save_path = os.path.join(args.result_dir, "../", input_basename+".pkl")
             os.makedirs(result_img_save_path, exist_ok=True)
             
             # Set output video paths
@@ -147,18 +148,22 @@ def main(args):
                 audio_padding_length_right=args.audio_padding_length_right,
             )
             
-            # Preprocess input images
-            if os.path.exists(crop_coord_save_path) and args.use_saved_coord:
-                print("Using saved coordinates")
-                with open(crop_coord_save_path, 'rb') as f:
-                    coord_list = pickle.load(f)
-                frame_list = read_imgs(input_img_list)
-            else:
-                print("Extracting landmarks... time-consuming operation")
+            # Saved boxes are content/version bound. Never open old pickle files.
+            coord_list = None
+            if args.use_saved_coord or args.saved_coord:
+                detector_src = Path(sys.modules[get_landmark_and_bbox.__module__].__file__)
+                detector_fingerprint = hashlib.sha256(detector_src.read_bytes()).hexdigest()
+                key = cache_key(input_img_list, bbox_shift=bbox_shift,
+                                version=args.version, detector_fingerprint=detector_fingerprint)
+                coords_path = Path(args.result_dir) / ".coord-cache" / (key + ".json")
+                if args.use_saved_coord:
+                    frame_list = read_imgs(input_img_list)
+                    coord_list = read_coords(coords_path, key, frame_list)
+            if coord_list is None:
                 coord_list, frame_list = get_landmark_and_bbox(input_img_list, bbox_shift)
-                with open(crop_coord_save_path, 'wb') as f:
-                    pickle.dump(coord_list, f)
-            
+                if args.saved_coord:
+                    write_coords(coords_path, key, coord_list, frame_list)
+
             print(f"Number of frames: {len(frame_list)}")         
             
             # Keep one latent slot per source frame, including invalid boxes.
@@ -214,8 +219,6 @@ def main(args):
             
             if get_file_type(video_path) == "video":
                 shutil.rmtree(save_dir_full)
-            if not args.saved_coord:
-                os.remove(crop_coord_save_path)
                     
             print(f"Results saved to {output_vid_name}")
         except Exception as e:
