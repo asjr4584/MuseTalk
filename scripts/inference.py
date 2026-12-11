@@ -17,10 +17,11 @@ import sys
 
 from musetalk.utils.blending import get_image
 from musetalk.utils.coord_cache import cache_key, read_coords, write_coords
-from musetalk.utils.media_export import extract_frames, export_frames
+from musetalk.utils.media_export import extract_frames, export_frames, probe_frame_rate
+from musetalk.utils.frame_clock import frame_rate
 from musetalk.utils.face_parsing import FaceParsing
 from musetalk.utils.audio_processor import AudioProcessor
-from musetalk.utils.utils import get_file_type, get_video_fps, load_all_model
+from musetalk.utils.utils import get_file_type, load_all_model
 from musetalk.utils.frame_timeline import iter_indexed_results, source_box
 from musetalk.utils.preprocessing import get_landmark_and_bbox, read_imgs
 
@@ -118,16 +119,16 @@ def main(args):
             if get_file_type(video_path) == "video":
                 save_dir_full = task_dir / "source"
                 save_dir_full.mkdir()
-                extract_frames(video_path, save_dir_full)
+                fps = probe_frame_rate(video_path)
+                extract_frames(video_path, save_dir_full, fps=fps)
                 input_img_list = sorted(glob.glob(os.path.join(save_dir_full, '*.[jpJP][pnPN]*[gG]')))
-                fps = get_video_fps(video_path)
             elif get_file_type(video_path) == "image":
                 input_img_list = [video_path]
-                fps = args.fps
+                fps = frame_rate(args.fps)
             elif os.path.isdir(video_path):
                 input_img_list = glob.glob(os.path.join(video_path, '*.[jpJP][pnPN]*[gG]'))
                 input_img_list = sorted(input_img_list, key=lambda x: int(os.path.splitext(os.path.basename(x))[0]))
-                fps = args.fps
+                fps = frame_rate(args.fps)
             else:
                 raise ValueError(f"{video_path} should be a video file, an image file or a directory of images")
 
@@ -221,7 +222,7 @@ if __name__ == "__main__":
     parser.add_argument("--bbox_shift", type=int, default=0, help="Bounding box shift value")
     parser.add_argument("--result_dir", default='./results', help="Directory for output results")
     parser.add_argument("--extra_margin", type=int, default=10, help="Extra margin for face cropping")
-    parser.add_argument("--fps", type=int, default=25, help="Video frames per second")
+    parser.add_argument("--fps", type=frame_rate, default=25, help="Video frames per second")
     parser.add_argument("--audio_padding_length_left", type=int, default=2, help="Left padding length for audio")
     parser.add_argument("--audio_padding_length_right", type=int, default=2, help="Right padding length for audio")
     parser.add_argument("--batch_size", type=int, default=8, help="Batch size for inference")

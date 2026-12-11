@@ -20,6 +20,7 @@ from musetalk.utils.blending import get_image_prepare_material, get_image_blendi
 from musetalk.utils.utils import load_all_model
 from musetalk.utils.audio_processor import AudioProcessor
 from musetalk.utils.media_export import export_frames
+from musetalk.utils.frame_clock import frame_rate
 
 import shutil
 import time
@@ -227,6 +228,7 @@ class Avatar:
 
     @torch.no_grad()
     def inference(self, audio_path, out_vid_name, fps, skip_save_images):
+        fps = frame_rate(fps)
         output_vid = (Path(self.video_out_path) / (out_vid_name + ".mp4")
                       if out_vid_name is not None and not skip_save_images else None)
         output_parent = output_vid.parent if output_vid is not None else Path(self.avatar_path)
@@ -307,7 +309,7 @@ if __name__ == "__main__":
     parser.add_argument("--bbox_shift", type=int, default=0, help="Bounding box shift value")
     parser.add_argument("--result_dir", default='./results', help="Directory for output results")
     parser.add_argument("--extra_margin", type=int, default=10, help="Extra margin for face cropping")
-    parser.add_argument("--fps", type=int, default=25, help="Video frames per second")
+    parser.add_argument("--fps", type=frame_rate, default=25, help="Video frames per second")
     parser.add_argument("--audio_padding_length_left", type=int, default=2, help="Left padding length for audio")
     parser.add_argument("--audio_padding_length_right", type=int, default=2, help="Right padding length for audio")
     parser.add_argument("--batch_size", type=int, default=20, help="Batch size for inference")

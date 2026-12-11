@@ -6,6 +6,7 @@ import numpy as np
 import torch
 from einops import rearrange
 from transformers import AutoFeatureExtractor
+from musetalk.utils.frame_clock import frame_rate, frame_count, feature_index
 
 
 class AudioProcessor:
@@ -14,7 +15,7 @@ class AudioProcessor:
 
     def get_audio_feature(self, wav_path, start_index=0, weight_dtype=None):
         if not os.path.exists(wav_path):
-            return None
+            raise FileNotFoundError(wav_path)
         librosa_output, sampling_rate = librosa.load(wav_path, sr=16000)
         assert sampling_rate == 16000
         # Split audio into 30s segments
@@ -45,6 +46,9 @@ class AudioProcessor:
         audio_padding_length_left=2,
         audio_padding_length_right=2,
     ):
+        fps = frame_rate(fps)
+        if not whisper_input_features or librosa_length <= 0:
+            raise ValueError("Audio has no usable samples")
         audio_feature_length_per_frame = 2 * (audio_padding_length_left + audio_padding_length_right + 1)
         whisper_feature = []
         # Process multiple 30s mel input features
@@ -58,36 +62,32 @@ class AudioProcessor:
         # Trim the last segment to remove padding
         sr = 16000
         audio_fps = 50
-        fps = int(fps)
         whisper_idx_multiplier = audio_fps / fps
-        num_frames = math.floor((librosa_length / sr) * fps)
-        actual_length = math.floor((librosa_length / sr) * audio_fps)
+        num_frames = frame_count(librosa_length, sr, fps)
+        if not num_frames:
+            raise ValueError("Audio is shorter than one output frame")
+        actual_length = librosa_length * audio_fps // sr
         whisper_feature = whisper_feature[:,:actual_length,...]
 
-        # Calculate padding amount
-        padding_nums = math.ceil(whisper_idx_multiplier)
-        # Add padding at start and end
+        # Keep historical left context; allocate the right pad explicitly so
+        # even a short clip has a complete feature window at its final frame.
+        pad_left = math.ceil(whisper_idx_multiplier) * audio_padding_length_left
+        last_index = feature_index(num_frames - 1, audio_fps, fps)
+        pad_right = max(0, last_index + audio_feature_length_per_frame
+                        - pad_left - whisper_feature.shape[1])
+        shape = list(whisper_feature.shape)
         whisper_feature = torch.cat([
-            torch.zeros_like(whisper_feature[:, :padding_nums * audio_padding_length_left]),
+            whisper_feature.new_zeros((shape[0], pad_left, *shape[2:])),
             whisper_feature,
-            # Add extra padding to prevent out of bounds
-            torch.zeros_like(whisper_feature[:, :padding_nums * 3 * audio_padding_length_right])
+            whisper_feature.new_zeros((shape[0], pad_right, *shape[2:])),
         ], 1)
-
         audio_prompts = []
         for frame_index in range(num_frames):
-            try:
-                audio_index = math.floor(frame_index * whisper_idx_multiplier)
-                audio_clip = whisper_feature[:, audio_index: audio_index + audio_feature_length_per_frame]
-                assert audio_clip.shape[1] == audio_feature_length_per_frame
-                audio_prompts.append(audio_clip)
-            except Exception as e:
-                print(f"Error occurred: {e}")
-                print(f"whisper_feature.shape: {whisper_feature.shape}")
-                print(f"audio_clip.shape: {audio_clip.shape}")
-                print(f"num frames: {num_frames}, fps: {fps}, whisper_idx_multiplier: {whisper_idx_multiplier}")
-                print(f"frame_index: {frame_index}, audio_index: {audio_index}-{audio_index + audio_feature_length_per_frame}")
-                exit()
+            audio_index = feature_index(frame_index, audio_fps, fps)
+            audio_clip = whisper_feature[:, audio_index:audio_index + audio_feature_length_per_frame]
+            if audio_clip.shape[1] != audio_feature_length_per_frame:
+                raise RuntimeError(f"Incomplete audio feature window at frame {frame_index}")
+            audio_prompts.append(audio_clip)
 
         audio_prompts = torch.cat(audio_prompts, dim=0)  # T, 10, 5, 384
         audio_prompts = rearrange(audio_prompts, 'b c h w -> b (c h) w')
