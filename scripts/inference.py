@@ -1,7 +1,6 @@
 import os
 import cv2
 import math
-import copy
 import torch
 import glob
 import shutil
@@ -17,8 +16,9 @@ import sys
 from musetalk.utils.blending import get_image
 from musetalk.utils.face_parsing import FaceParsing
 from musetalk.utils.audio_processor import AudioProcessor
-from musetalk.utils.utils import get_file_type, get_video_fps, datagen, load_all_model
-from musetalk.utils.preprocessing import get_landmark_and_bbox, read_imgs, coord_placeholder
+from musetalk.utils.utils import get_file_type, get_video_fps, load_all_model
+from musetalk.utils.frame_timeline import iter_indexed_results, source_box
+from musetalk.utils.preprocessing import get_landmark_and_bbox, read_imgs
 
 def fast_check_ffmpeg():
     try:
@@ -161,70 +161,42 @@ def main(args):
             
             print(f"Number of frames: {len(frame_list)}")         
             
-            # Process each frame
+            # Keep one latent slot per source frame, including invalid boxes.
+            if not frame_list or len(frame_list) != len(coord_list):
+                raise ValueError("Source frames and face boxes must be nonempty and aligned")
             input_latent_list = []
+            boxes = []
+            margin = args.extra_margin if args.version == "v15" else 0
             for bbox, frame in zip(coord_list, frame_list):
-                if bbox == coord_placeholder:
+                box = source_box(frame, bbox, margin)
+                boxes.append(box)
+                if box is None:
+                    input_latent_list.append(None)
                     continue
-                x1, y1, x2, y2 = bbox
-                if args.version == "v15":
-                    y2 = y2 + args.extra_margin
-                    y2 = min(y2, frame.shape[0])
-                crop_frame = frame[y1:y2, x1:x2]
-                crop_frame = cv2.resize(crop_frame, (256,256), interpolation=cv2.INTER_LANCZOS4)
-                latents = vae.get_latents_for_unet(crop_frame)
-                input_latent_list.append(latents)
-        
-            # Smooth first and last frames
-            frame_list_cycle = frame_list + frame_list[::-1]
-            coord_list_cycle = coord_list + coord_list[::-1]
-            input_latent_list_cycle = input_latent_list + input_latent_list[::-1]
-            
-            # Batch inference
-            print("Starting inference")
-            video_num = len(whisper_chunks)
-            batch_size = args.batch_size
-            gen = datagen(
-                whisper_chunks=whisper_chunks,
-                vae_encode_latents=input_latent_list_cycle,
-                batch_size=batch_size,
-                delay_frame=0,
-                device=device,
-            )
-            
-            res_frame_list = []
-            total = int(np.ceil(float(video_num) / batch_size))
-            
-            # Execute inference
-            for i, (whisper_batch, latent_batch) in enumerate(tqdm(gen, total=total)):
-                audio_feature_batch = pe(whisper_batch)
-                latent_batch = latent_batch.to(dtype=unet.model.dtype)
-                
-                pred_latents = unet.model(latent_batch, timesteps, encoder_hidden_states=audio_feature_batch).sample
-                recon = vae.decode_latents(pred_latents)
-                for res_frame in recon:
-                    res_frame_list.append(res_frame)
-            
-            # Pad generated images to original video size
-            print("Padding generated images to original video size")
-            for i, res_frame in enumerate(tqdm(res_frame_list)):
-                bbox = coord_list_cycle[i%(len(coord_list_cycle))]
-                ori_frame = copy.deepcopy(frame_list_cycle[i%(len(frame_list_cycle))])
-                x1, y1, x2, y2 = bbox
-                if args.version == "v15":
-                    y2 = y2 + args.extra_margin
-                    y2 = min(y2, frame.shape[0])
-                try:
-                    res_frame = cv2.resize(res_frame.astype(np.uint8), (x2-x1, y2-y1))
-                except:
-                    continue
-                
-                # Merge results with version-specific parameters
-                if args.version == "v15":
-                    combine_frame = get_image(ori_frame, res_frame, [x1, y1, x2, y2], mode=args.parsing_mode, fp=fp)
+                x1, y1, x2, y2 = box
+                crop = cv2.resize(frame[y1:y2, x1:x2], (256, 256), interpolation=cv2.INTER_LANCZOS4)
+                input_latent_list.append(vae.get_latents_for_unet(crop))
+
+            def infer_batch(audio, latents):
+                audio_features = pe(torch.stack(audio).to(device))
+                latent_batch = torch.cat(latents).to(device=device, dtype=unet.model.dtype)
+                pred = unet.model(latent_batch, timesteps, encoder_hidden_states=audio_features).sample
+                return vae.decode_latents(pred)
+
+            cycle = input_latent_list + input_latent_list[::-1]
+            results = iter_indexed_results(whisper_chunks, cycle, args.batch_size, infer_batch)
+            for slot, rendered in tqdm(results, total=len(whisper_chunks)):
+                frame = frame_list[slot.source_index].copy()
+                box = boxes[slot.source_index]
+                if rendered is None:
+                    print(f"Warning: missed face at output {slot.output_index}, source {slot.source_index}; using source frame")
                 else:
-                    combine_frame = get_image(ori_frame, res_frame, [x1, y1, x2, y2], mode=args.parsing_mode, fp=fp)
-                cv2.imwrite(f"{result_img_save_path}/{str(i).zfill(8)}.png", combine_frame)
+                    x1, y1, x2, y2 = box
+                    patch = cv2.resize(rendered.astype(np.uint8), (x2 - x1, y2 - y1))
+                    frame = get_image(frame, patch, box, mode=args.parsing_mode, fp=fp)
+                out_png = os.path.join(result_img_save_path, f"{slot.output_index:08d}.png")
+                if not cv2.imwrite(out_png, frame):
+                    raise OSError(f"Could not write output frame {slot.output_index}")
 
             # Save prediction results
             temp_vid_path = f"{temp_dir}/temp_{input_basename}_{audio_basename}.mp4"
