@@ -1,6 +1,6 @@
 import argparse
 from pathlib import Path
-from tempfile import mkdtemp
+from tempfile import mkdtemp, TemporaryDirectory
 import os
 from omegaconf import OmegaConf
 import numpy as np
@@ -36,16 +36,17 @@ def fast_check_ffmpeg():
 
 def video2imgs(vid_path, save_path, ext='.png', cut_frame=10000000):
     cap = cv2.VideoCapture(vid_path)
-    count = 0
-    while True:
-        if count > cut_frame:
-            break
-        ret, frame = cap.read()
-        if ret:
-            cv2.imwrite(f"{save_path}/{count:08d}.png", frame)
-            count += 1
-        else:
-            break
+    try:
+        if not cap.isOpened():
+            raise OSError(f"Could not open avatar video: {vid_path}")
+        for count in range(cut_frame + 1):
+            ret, frame = cap.read()
+            if not ret:
+                break
+            if not cv2.imwrite(f"{save_path}/{count:08d}{ext}", frame):
+                raise OSError(f"Could not stage avatar source frame {count}")
+    finally:
+        cap.release()
 
 
 def osmakedirs(path_list):
@@ -53,7 +54,6 @@ def osmakedirs(path_list):
         os.makedirs(path) if not os.path.exists(path) else None
 
 
-@torch.no_grad()
 class Avatar:
     def __init__(self, avatar_id, video_path, bbox_shift, batch_size, preparation):
         self.avatar_id = avatar_id
@@ -144,24 +144,20 @@ class Avatar:
                 input_mask_list = sorted(input_mask_list, key=lambda x: int(os.path.splitext(os.path.basename(x))[0]))
                 self.mask_list_cycle = read_imgs(input_mask_list)
 
+    @torch.no_grad()
     def prepare_material(self):
         print("preparing data materials ... ...")
         with open(self.avatar_info_path, "w") as f:
             json.dump(self.avatar_info, f)
 
-        if os.path.isfile(self.video_path):
-            video2imgs(self.video_path, self.full_imgs_path, ext='png')
-        else:
-            print(f"copy files in {self.video_path}")
-            files = os.listdir(self.video_path)
-            files.sort()
-            files = [file for file in files if file.split(".")[-1] == "png"]
-            for filename in files:
-                shutil.copyfile(f"{self.video_path}/{filename}", f"{self.full_imgs_path}/{filename}")
-        input_img_list = sorted(glob.glob(os.path.join(self.full_imgs_path, '*.[jpJP][pnPN]*[gG]')))
-
         print("extracting landmarks...")
-        coord_list, frame_list = get_landmark_and_bbox(input_img_list, self.bbox_shift)
+        with TemporaryDirectory(prefix="source-", dir=self.avatar_path) as staged_source:
+            source_dir = self.video_path
+            if os.path.isfile(self.video_path):
+                video2imgs(self.video_path, staged_source)
+                source_dir = staged_source
+            input_img_list = sorted(glob.glob(os.path.join(source_dir, '*.[jpJP][pnPN]*[gG]')))
+            coord_list, frame_list = get_landmark_and_bbox(input_img_list, self.bbox_shift)
         if not frame_list or len(frame_list) != len(coord_list):
             raise ValueError("Source frames and face boxes must be nonempty and aligned")
         input_latent_list, boxes = [], []
