@@ -569,8 +569,7 @@ source's reported average rate and uses the exact same validated rate for
 audio indexing and export. A missing or invalid rate is an error. If exact
 variable-rate timing is important, normalize the source intentionally and
 verify visual/audio timing before relying on the result. Folder or still inputs
-use the supplied FPS in the offline CLI. Current rendering memory grows with
-source frame count (decoded frames and latents) plus narration length
-(generated frames and audio features); use tested short segments on constrained
-hardware and check continuity before joining them. This does not claim that
-long-form streaming inference or model loading has been benchmarked.
+use the supplied FPS in the offline CLI. Decoded source frames, source latents
+and narration features stay in memory. Rendered frames go to disk in batches.
+Peak RAM for long inputs remains unmeasured. Use shorter segments on constrained
+hardware and check continuity before joining them.
