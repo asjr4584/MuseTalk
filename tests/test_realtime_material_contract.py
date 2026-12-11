@@ -7,7 +7,7 @@ import unittest
 
 def _validator():
     repo = Path(__file__).resolve().parents[1]
-    tree = ast.parse((repo / "scripts" / "realtime_inference.py").read_text())
+    tree = ast.parse((repo / "scripts" / "realtime_inference.py").read_text(encoding="utf-8"))
     avatar = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "Avatar")
     method = next(n for n in avatar.body if isinstance(n, ast.FunctionDef)
                   and n.name == "validate_timeline_material")
