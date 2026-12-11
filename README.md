@@ -338,8 +338,12 @@ Note: For optimal results, we recommend using input videos with 25fps, which is 
 Important notes for real-time inference:
 1. Set `preparation` to `True` when processing a new avatar
 2. After preparation, the avatar will generate videos using audio clips from `audio_clips`
-3. The generation process can achieve 30fps+ on an NVIDIA Tesla V100
+3. The CLI composites each batch in order and writes an original frame when a detection is missing.
 4. Set `preparation` to `False` for generating more videos with the same avatar
+
+Prepare an avatar once to create its `.timeline-v1` cache. Earlier avatar caches
+are retained. The realtime CLI checks the frame, face box, latent and mask slots
+before rendering.
 
 For faster generation without saving images, you can use:
 ```bash
